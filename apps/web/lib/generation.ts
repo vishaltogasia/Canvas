@@ -1,0 +1,55 @@
+import { prisma } from "./prisma";
+import { loadImage, saveImage } from "./image-storage";
+import { createImageProvider } from "@image-editor/ai-provider";
+
+const provider = createImageProvider();
+
+export async function processGenerationJob(jobId: string) {
+  const job = await prisma.editJob.findUnique({ where: { id: jobId } });
+  if (!job) return;
+  await prisma.editJob.update({ where: { id: jobId }, data: { status: "PROCESSING", startedAt: new Date() } });
+  try {
+    const result = job.selectionId && job.sourceVersionId
+      ? await processEdit({ prompt: job.prompt, sourceVersionId: job.sourceVersionId, selectionId: job.selectionId })
+      : await provider.generate({ prompt: job.prompt, aspectRatio: job.aspectRatio });
+    const versionId = crypto.randomUUID();
+    await saveImage(versionId, result.bytes);
+    await prisma.$transaction([
+      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: "mock", providerModel: result.model } }),
+      prisma.editJob.update({ where: { id: jobId }, data: { status: "SUCCEEDED", versionId, completedAt: new Date() } }),
+    ]);
+  } catch {
+    await prisma.editJob.update({ where: { id: jobId }, data: { status: "FAILED", errorCode: "PROVIDER_ERROR", errorMessage: "Image generation failed.", completedAt: new Date() } });
+  }
+}
+
+async function processEdit(job: { prompt: string; sourceVersionId: string; selectionId: string | null }) {
+  const source = await prisma.imageVersion.findUniqueOrThrow({ where: { id: job.sourceVersionId }, select: { width: true, height: true } });
+  const selection = await prisma.selection.findUniqueOrThrow({ where: { id: job.selectionId! }, select: { bbox: true } });
+  const bbox = JSON.parse(selection.bbox ?? "{}");
+  const sourceBytes = await loadImage(job.sourceVersionId);
+  const maskBytes = createMaskFromBbox(source.width, source.height, bbox);
+
+  return provider.edit({ prompt: job.prompt, sourceBytes, maskBytes, width: source.width, height: source.height, bbox });
+}
+
+function createMaskFromBbox(width: number, height: number, bbox: { x: number; y: number; width: number; height: number }): Uint8Array {
+  const buffer = Buffer.alloc(width * height * 4);
+  const xStart = Math.max(0, Math.round(bbox.x));
+  const yStart = Math.max(0, Math.round(bbox.y));
+  const xEnd = Math.min(width, Math.round(bbox.x + bbox.width));
+  const yEnd = Math.min(height, Math.round(bbox.y + bbox.height));
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 4;
+      const inRegion = x >= xStart && x < xEnd && y >= yStart && y < yEnd;
+      buffer[index] = inRegion ? 255 : 0;
+      buffer[index + 1] = inRegion ? 255 : 0;
+      buffer[index + 2] = inRegion ? 255 : 0;
+      buffer[index + 3] = 255;
+    }
+  }
+
+  return new Uint8Array(buffer);
+}

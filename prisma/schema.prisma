@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url = env("DATABASE_URL")
+}
+
+enum SelectionType {
+  OBJECT
+  REGION
+  BRUSH
+}
+
+enum JobStatus {
+  QUEUED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  googleId String? @unique
+  passwordHash String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  projects Project[]
+  usageEvents UsageEvent[]
+}
+
+model Project {
+  id String @id @default(cuid())
+  userId String
+  name String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  versions ImageVersion[]
+  editJobs EditJob[]
+  usageEvents UsageEvent[]
+  @@index([userId, updatedAt])
+}
+
+model ImageVersion {
+  id String @id @default(cuid())
+  projectId String
+  parentVersionId String?
+  rootVersionId String?
+  imageUrl String
+  thumbnailUrl String
+  previewUrl String
+  width Int
+  height Int
+  prompt String?
+  editPrompt String?
+  provider String
+  providerModel String?
+  providerRequestId String?
+  metadata String?
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  parentVersion ImageVersion? @relation("VersionTree", fields: [parentVersionId], references: [id], onDelete: Restrict)
+  children ImageVersion[] @relation("VersionTree")
+  sourceJobs EditJob[] @relation("SourceVersion")
+  selections Selection[]
+  editJobs EditJob[]
+  @@index([projectId, createdAt])
+  @@index([parentVersionId])
+}
+
+model Selection {
+  id String @id @default(cuid())
+  versionId String
+  type SelectionType
+  objectId String?
+  maskUrl String?
+  bbox String?
+  metadata String?
+  createdAt DateTime @default(now())
+  version ImageVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  editJobs EditJob[]
+  @@index([versionId, createdAt])
+}
+
+model EditJob {
+  projectId String?
+  id String @id @default(cuid())
+  sourceVersionId String?
+  versionId String?
+  selectionId String?
+  status JobStatus @default(QUEUED)
+  prompt String
+  aspectRatio String @default("1:1")
+  normalizedPrompt String?
+  editPlan String?
+  provider String
+  providerJobId String?
+  clientRequestId String @unique
+  errorCode String?
+  errorMessage String?
+  createdAt DateTime @default(now())
+  startedAt DateTime?
+  completedAt DateTime?
+  version ImageVersion? @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  sourceVersion ImageVersion? @relation("SourceVersion", fields: [sourceVersionId], references: [id], onDelete: Restrict)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  selection Selection? @relation(fields: [selectionId], references: [id], onDelete: Restrict)
+  @@index([versionId, createdAt])
+  @@index([sourceVersionId])
+  @@index([projectId, createdAt])
+  @@index([status, createdAt])
+}
+
+model UsageEvent {
+  id String @id @default(cuid())
+  userId String
+  projectId String?
+  operation String
+  provider String?
+  model String?
+  estimatedCost Float?
+  actualCost Float?
+  metadata String?
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  @@index([userId, createdAt])
+  @@index([projectId, createdAt])
+}

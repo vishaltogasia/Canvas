@@ -21,6 +21,7 @@ export interface GenerateResult {
  */
 export interface EditRequest {
   prompt: string;
+  originalPrompt?: string | null;
   sourceBytes: Uint8Array;
   maskBytes?: Uint8Array;
   width: number;
@@ -52,3 +53,4 @@ export class MockImageProvider implements ImageProvider {
 
 export { createImageProvider } from "./config";
 export type { FluxFillProvider } from "./flux-fill";
+export { PollinationsProvider } from "./pollinations";

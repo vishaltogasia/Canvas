@@ -11,6 +11,7 @@ const GRADIO_RETRY_DELAY_MS = 4000;
 export class FluxFillProvider implements ImageProvider {
   constructor(
     private readonly apiToken: string,
+    private readonly allowMockFallback = true,
   ) {}
 
   private readonly fallback = new MockImageProvider();
@@ -42,6 +43,7 @@ export class FluxFillProvider implements ImageProvider {
       };
     } catch (error) {
       console.warn("[FluxFillProvider] Falling back to mock generation.", error);
+      if (!this.allowMockFallback) throw error;
       return this.fallback.generate(request);
     }
   }
@@ -89,6 +91,7 @@ export class FluxFillProvider implements ImageProvider {
       };
     } catch (error) {
       console.warn("[FluxFillProvider] Falling back to mock edit.", error);
+      if (!this.allowMockFallback) throw error;
       return this.fallback.edit(request);
     }
   }

@@ -16,7 +16,7 @@ export async function processGenerationJob(jobId: string) {
     versionId = crypto.randomUUID();
     await saveImage(versionId, result.bytes);
     await prisma.$transaction([
-      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: result.model.startsWith("mock-") ? "mock" : "flux-fill", providerModel: result.model } }),
+      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: result.model.startsWith("mock-") ? "mock" : result.model === "pollinations-flux" ? "pollinations" : "flux-fill", providerModel: result.model } }),
       prisma.editJob.update({ where: { id: jobId }, data: { status: "SUCCEEDED", versionId, completedAt: new Date() } }),
     ]);
   } catch {
@@ -26,13 +26,13 @@ export async function processGenerationJob(jobId: string) {
 }
 
 async function processEdit(job: { prompt: string; sourceVersionId: string; selectionId: string | null }) {
-  const source = await prisma.imageVersion.findUniqueOrThrow({ where: { id: job.sourceVersionId }, select: { width: true, height: true } });
+  const source = await prisma.imageVersion.findUniqueOrThrow({ where: { id: job.sourceVersionId }, select: { width: true, height: true, prompt: true } });
   const selection = await prisma.selection.findUniqueOrThrow({ where: { id: job.selectionId! }, select: { bbox: true } });
   const bbox = JSON.parse(selection.bbox ?? "{}");
   const sourceBytes = await loadImage(job.sourceVersionId);
   const maskBytes = createMaskFromBbox(source.width, source.height, bbox);
 
-  return provider.edit({ prompt: job.prompt, sourceBytes, maskBytes, width: source.width, height: source.height, bbox });
+  return provider.edit({ prompt: job.prompt, originalPrompt: source.prompt, sourceBytes, maskBytes, width: source.width, height: source.height, bbox });
 }
 
 function createMaskFromBbox(width: number, height: number, bbox: { x: number; y: number; width: number; height: number }): Uint8Array {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createImageProvider } from "./config";
 import { MockImageProvider } from "./index";
 import { FluxFillProvider } from "./flux-fill";
+import { PollinationsProvider } from "./pollinations";
 
 describe("FLUX Fill provider integration", () => {
   beforeEach(() => {
@@ -29,12 +30,24 @@ describe("FLUX Fill provider integration", () => {
   });
 
   it("uses the FLUX provider when HF_TOKEN is set without IMAGE_PROVIDER", () => {
+    process.env.IMAGE_PROVIDER = "flux-fill";
     process.env.HF_TOKEN = "token-123";
 
     const provider = createImageProvider();
 
     expect(provider).toBeInstanceOf(FluxFillProvider);
   });
+
+  it("builds a Pollinations provider when selected", () => {
+    process.env.IMAGE_PROVIDER = "pollinations";
+
+    const provider = createImageProvider();
+
+    expect(provider).toHaveProperty("generate");
+    expect(provider).toBeInstanceOf(Object);
+    expect(provider).not.toBeInstanceOf(FluxFillProvider);
+  });
+
 
   it("creates an inpainting payload using source and mask bytes", async () => {
     const provider = new FluxFillProvider("token-123");

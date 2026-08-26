@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import Sidebar from "./sidebar";
 
 export const metadata: Metadata = {
   title: "Canvas | Localized image editing",
@@ -9,7 +10,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body><Sidebar /><div className="page-content">{children}</div></body>
     </html>
   );
 }

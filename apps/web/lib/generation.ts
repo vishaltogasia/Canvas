@@ -1,25 +1,27 @@
 import { prisma } from "./prisma";
-import { loadImage, saveImage } from "./image-storage";
+import { deleteImage, loadImage, saveImage } from "./image-storage";
 import { createImageProvider } from "@image-editor/ai-provider";
 
 const provider = createImageProvider();
 
 export async function processGenerationJob(jobId: string) {
-  const job = await prisma.editJob.findUnique({ where: { id: jobId } });
-  if (!job) return;
-  await prisma.editJob.update({ where: { id: jobId }, data: { status: "PROCESSING", startedAt: new Date() } });
+  let versionId: string | null = null;
   try {
+    const job = await prisma.editJob.findUnique({ where: { id: jobId } });
+    if (!job) return;
+    await prisma.editJob.update({ where: { id: jobId }, data: { status: "PROCESSING", startedAt: new Date() } });
     const result = job.selectionId && job.sourceVersionId
       ? await processEdit({ prompt: job.prompt, sourceVersionId: job.sourceVersionId, selectionId: job.selectionId })
       : await provider.generate({ prompt: job.prompt, aspectRatio: job.aspectRatio });
-    const versionId = crypto.randomUUID();
+    versionId = crypto.randomUUID();
     await saveImage(versionId, result.bytes);
     await prisma.$transaction([
-      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: "mock", providerModel: result.model } }),
+      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: result.model.startsWith("mock-") ? "mock" : "flux-fill", providerModel: result.model } }),
       prisma.editJob.update({ where: { id: jobId }, data: { status: "SUCCEEDED", versionId, completedAt: new Date() } }),
     ]);
   } catch {
-    await prisma.editJob.update({ where: { id: jobId }, data: { status: "FAILED", errorCode: "PROVIDER_ERROR", errorMessage: "Image generation failed.", completedAt: new Date() } });
+    if (versionId) await deleteImage(versionId);
+    await prisma.editJob.update({ where: { id: jobId }, data: { status: "FAILED", errorCode: "PROVIDER_ERROR", errorMessage: "Image generation failed.", completedAt: new Date() } }).catch(() => undefined);
   }
 }
 

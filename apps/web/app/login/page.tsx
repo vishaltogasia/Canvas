@@ -17,11 +17,13 @@ function LoginForm() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
-    const response = await fetch(`/api/auth/${mode}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
-    const result = await response.json() as { error?: { message: string } };
-    setBusy(false);
-    if (!response.ok) { setError(result.error?.message ?? "Authentication failed."); return; }
-    router.replace(searchParams.get("next") || "/projects");
+    try {
+      const response = await fetch(`/api/auth/${mode}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+      const result = await response.json() as { error?: { message: string } };
+      if (!response.ok) { setError(result.error?.message ?? "Authentication failed."); return; }
+      await router.replace(searchParams.get("next") || "/projects");
+    } catch { setError("Could not connect to the authentication service."); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -38,7 +40,7 @@ function LoginForm() {
           <label htmlFor="email">Email</label><input id="email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
           <label htmlFor="password">Password</label><input id="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={mode === "register" ? 12 : 1} value={password} onChange={(event) => setPassword(event.target.value)} />
           {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="button full-width" type="submit" disabled={busy}>{busy ? "Working..." : mode === "login" ? "Sign in" : "Create account"}<span aria-hidden="true">→</span></button>
+          <button className="button full-width" type="submit" disabled={busy}>{busy ? <><span className="spinner" aria-hidden="true" /> Signing in...</> : <>{mode === "login" ? "Sign in" : "Create account"}<span aria-hidden="true">→</span></>}</button>
         </form>
         <button className="text-button auth-switch" type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}>{mode === "login" ? "Need an account? Create one" : "Already have an account? Sign in"}</button>
       </section>

@@ -6,6 +6,7 @@
     "build": "npm --workspace apps/web run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "db:clean-test-data": "npx tsx scripts/clean-test-data.ts",
     "db:generate": "prisma generate --schema prisma/schema.prisma",
     "db:push": "prisma db push --schema prisma/schema.prisma"
   },
@@ -20,6 +21,7 @@
     "vitest": "^2.1.8"
   },
   "dependencies": {
+    "@gradio/client": "^2.5.1",
     "@prisma/client": "^6.19.3",
     "bcryptjs": "^3.0.3",
     "dotenv": "^16.4.7",

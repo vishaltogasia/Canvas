@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { PointerEvent, useEffect, useRef, useState } from "react";
 
+type ProjectVersion = { id: string; imageUrl: string; prompt: string | null; createdAt: string; width: number; height: number };
+
 export default function Workspace({ projectId }: { projectId: string }) {
   const [prompt, setPrompt] = useState("");
   const [status, setStatus] = useState<"idle" | "processing" | "succeeded" | "failed">("idle");
@@ -11,17 +13,20 @@ export default function Workspace({ projectId }: { projectId: string }) {
   const [versionId, setVersionId] = useState<string | null>(null);
   const [selectionId, setSelectionId] = useState<string | null>(null);
   const [editPrompt, setEditPrompt] = useState("");
-  const [tool, setTool] = useState<"select" | "region">("select");
+  const [history, setHistory] = useState<ProjectVersion[]>([]);
+  const [selectionToolEnabled, setSelectionToolEnabled] = useState(true);
   const [selection, setSelection] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
   const selectionStart = useRef<{ x: number; y: number } | null>(null);
   const selectionValue = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
 
   useEffect(() => {
     fetch(`/api/projects/${projectId}`).then(async (response) => {
       if (!response.ok) return;
-      const result = await response.json() as { data?: { latestVersion?: { id: string; imageUrl: string; prompt: string | null } | null } };
+      const result = await response.json() as { data?: { versions: ProjectVersion[]; latestVersion?: ProjectVersion | null } };
       const version = result.data?.latestVersion;
+      setHistory(result.data?.versions ?? []);
       if (version) { setVersionId(version.id); setImageUrl(version.imageUrl); if (version.prompt) setPrompt(version.prompt); setStatus("succeeded"); }
     }).catch(() => undefined);
   }, [projectId]);
@@ -38,15 +43,47 @@ export default function Workspace({ projectId }: { projectId: string }) {
       try { jobResponse = await fetch(`/api/jobs/${result.data!.jobId}`); } catch { setStatus("failed"); setError("Could not read generation status."); return; }
       const job = await jobResponse.json() as { data?: { status: string; versionId: string | null; errorMessage: string | null } };
       if (!job.data) { setStatus("failed"); setError("Could not read generation status."); return; }
-      if (job.data.status === "SUCCEEDED" && job.data.versionId) { setVersionId(job.data.versionId); setImageUrl(`/api/images/${job.data.versionId}`); setStatus("succeeded"); return; }
+      if (job.data.status === "SUCCEEDED" && job.data.versionId) { setVersionId(job.data.versionId); setImageUrl(`/api/images/${job.data.versionId}`); setStatus("succeeded"); refreshHistory(); return; }
       if (job.data.status === "FAILED") { setStatus("failed"); setError(job.data.errorMessage ?? "Generation failed."); return; }
       window.setTimeout(poll, 300);
     };
     window.setTimeout(poll, 300);
   }
 
+  async function refreshHistory() {
+    const response = await fetch(`/api/projects/${projectId}`);
+    if (!response.ok) return;
+    const result = await response.json() as { data?: { versions: ProjectVersion[] } };
+    setHistory(result.data?.versions ?? []);
+  }
+
+  function chooseVersion(version: ProjectVersion) {
+    setVersionId(version.id); setImageUrl(version.imageUrl); setPrompt(version.prompt ?? ""); setSelection(null); setSelectionId(null); setError(""); setStatus("succeeded");
+  }
+
+  async function uploadImage(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setStatus("processing"); setError("");
+    const dimensions = await getImageDimensions(file);
+    if (!dimensions) { setStatus("failed"); setError("Could not read that image file."); return; }
+    const form = new FormData(); form.append("image", file); form.append("width", String(dimensions.width)); form.append("height", String(dimensions.height));
+    try {
+      const response = await fetch(`/api/projects/${projectId}/upload`, { method: "POST", body: form });
+      const result = await response.json() as { data?: { id: string; imageUrl: string }; error?: { message: string } };
+      if (!response.ok || !result.data) { setStatus("failed"); setError(result.error?.message ?? "Could not upload that image."); return; }
+      setVersionId(result.data.id); setImageUrl(result.data.imageUrl); setStatus("succeeded"); await refreshHistory();
+    } catch { setStatus("failed"); setError("Could not connect to the upload service."); }
+  }
+
+  function downloadImage() {
+    if (!imageUrl) return;
+    const link = document.createElement("a"); link.href = imageUrl; link.download = `canvas-${versionId ?? "image"}.png`; link.click();
+  }
+
   function startSelection(event: PointerEvent<HTMLDivElement>) {
-    if (!imageRef.current || tool !== "region") return;
+    if (!imageRef.current || !selectionToolEnabled) return;
     const bounds = imageRef.current.getBoundingClientRect();
     selectionStart.current = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -83,11 +120,13 @@ export default function Workspace({ projectId }: { projectId: string }) {
   async function editImage() {
     if (!versionId || !selectionId || editPrompt.trim().length < 3) return;
     setStatus("processing"); setError("");
-    const response = await fetch("/api/edit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ versionId, selectionId, prompt: editPrompt, clientRequestId: crypto.randomUUID() }) });
+    let response: Response;
+    try { response = await fetch("/api/edit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ versionId, selectionId, prompt: editPrompt, clientRequestId: crypto.randomUUID() }) }); } catch { setStatus("failed"); setError("Could not connect to the edit service."); return; }
     const result = await response.json() as { data?: { jobId: string }; error?: { message: string } };
     if (!response.ok || !result.data) { setStatus("failed"); setError(result.error?.message ?? "Could not start edit."); return; }
     const poll = async () => {
-      const jobResponse = await fetch(`/api/jobs/${result.data!.jobId}`);
+      let jobResponse: Response;
+      try { jobResponse = await fetch(`/api/jobs/${result.data!.jobId}`); } catch { setStatus("failed"); setError("Could not read edit status."); return; }
       const job = await jobResponse.json() as { data?: { status: string; versionId: string | null; errorMessage: string | null } };
       if (!job.data) { setStatus("failed"); setError("Could not read edit status."); return; }
       if (job.data.status === "SUCCEEDED" && job.data.versionId) { setVersionId(job.data.versionId); setImageUrl(`/api/images/${job.data.versionId}`); setStatus("succeeded"); setSelection(null); setSelectionId(null); return; }
@@ -104,6 +143,15 @@ export default function Workspace({ projectId }: { projectId: string }) {
     }
   }
 
+  function getImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => { URL.revokeObjectURL(image.src); resolve({ width: image.naturalWidth, height: image.naturalHeight }); };
+      image.onerror = () => resolve(null);
+      image.src = URL.createObjectURL(file);
+    });
+  }
+
   return (
     <main className="editor-shell">
       <header className="editor-topbar">
@@ -113,13 +161,10 @@ export default function Workspace({ projectId }: { projectId: string }) {
       </header>
       <section className={`editor-layout ${imageUrl ? "has-image" : ""}`} aria-label="Image editor workspace">
         <aside className="tool-rail" aria-label="Editor tools">
-          <button className={`tool ${tool === "select" ? "active" : ""}`} type="button" aria-label="Select tool" onClick={() => setTool("select")}>↖<small>Select</small></button>
-          <button className={`tool ${tool === "region" ? "active" : ""}`} type="button" aria-label="Spotlight tool" onClick={() => setTool("region")}>◌<small>Spotlight</small></button>
-          <button className="tool" type="button" aria-label="Brush tool">✦<small>Brush</small></button>
-          <button className="tool" type="button" aria-label="Pan tool">✋<small>Pan</small></button>
+          <button className={`tool ${selectionToolEnabled ? "active" : ""}`} type="button" aria-label="Select region tool" aria-pressed={selectionToolEnabled} onClick={() => setSelectionToolEnabled((enabled) => !enabled)}>◌<small>Select region</small></button>
         </aside>
         <div className="editor-main">
-          <div className="canvas-stage">{imageUrl ? <div className="image-canvas" onPointerDown={startSelection} onPointerMove={updateSelection} onPointerUp={finishSelection}><img ref={imageRef} className="generated-image" src={imageUrl} alt={prompt} draggable={false} />{selection && <div className="selection-box" style={{ left: selection.left, top: selection.top, width: selection.width, height: selection.height }} />}</div> : <div className="canvas-placeholder"><span className="empty-mark">+</span><strong>{status === "processing" ? "Creating your image..." : "Your image will appear here"}</strong><span>{status === "processing" ? "You can keep working while the job runs." : "Generate an image or upload one to begin."}</span></div>}</div>
+          <div className="canvas-stage">{imageUrl ? <div className="image-canvas" onPointerDown={startSelection} onPointerMove={updateSelection} onPointerUp={finishSelection}><img ref={imageRef} className="generated-image" src={imageUrl} alt={prompt || "Canvas image"} draggable={false} />{selection && <div className="selection-box" style={{ left: selection.left, top: selection.top, width: selection.width, height: selection.height }} />}{status === "processing" && <div className="generation-overlay" role="status"><span className="loader" aria-hidden="true" /><strong>{selectionId ? "Applying your edit" : "Generating your image"}</strong><span>Keep this window open while Canvas works.</span></div>}</div> : <div className="canvas-placeholder">{status === "processing" ? <><span className="loader" aria-hidden="true" /><strong>Generating your image...</strong><span>Canvas is creating your image now.</span></> : <><span className="empty-mark">+</span><strong>Your image will appear here</strong><span>Generate an image or upload one to begin.</span><button className="button" type="button" onClick={() => uploadRef.current?.click()}>Upload image</button><input ref={uploadRef} hidden type="file" accept="image/*" onChange={uploadImage} /></>}</div>}</div>
           <aside className={`prompt-panel ${imageUrl ? "bottom-prompt" : ""}`}>
           {!imageUrl ? <>
           <p className="eyebrow">Create</p>
@@ -130,12 +175,12 @@ export default function Workspace({ projectId }: { projectId: string }) {
           <p className="panel-note">Start with a clear description. You can refine a selected region next.</p>
           <div className="panel-divider" />
           <p className="eyebrow">History</p>
-          <p className="muted-copy">Your immutable versions will appear here.</p>
+          {history.length ? <div className="history-list">{history.map((version) => <button className={`history-item ${version.id === versionId ? "active" : ""}`} type="button" key={version.id} onClick={() => chooseVersion(version)}><img src={version.imageUrl} alt="" /><span><strong>{version.prompt ?? "Uploaded image"}</strong><small>{new Date(version.createdAt).toLocaleString()}</small></span></button>)}</div> : <p className="muted-copy">Your immutable versions will appear here.</p>}
           </> : <>
-          <p className="eyebrow">{selectionId ? "Selected region" : "Image ready"}</p>
+          <div className="image-actions"><p className="eyebrow">{selectionId ? "Selected region" : "Image ready"}</p><button className="text-button" type="button" onClick={downloadImage}>Download image</button></div>
           <div className="bottom-prompt-row"><textarea placeholder={selectionId ? "Describe what should change..." : "Select a region to start an edit..."} aria-label="Edit prompt" value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} onKeyDown={(event) => handlePromptKeyDown(event, editImage)} disabled={status === "processing" || !selectionId} /><button className="button" type="button" onClick={editImage} disabled={status === "processing" || !selectionId || editPrompt.trim().length < 3}>{status === "processing" ? "Applying..." : "Apply edit"}<span aria-hidden="true">→</span></button></div>
           {error && <p className="form-error" role="alert">{error}</p>}
-          <p className="panel-note">{selectionId ? "Only the selected region will be changed." : "Choose Spotlight, then drag across the part you want to change."}</p>
+          <p className="panel-note">{selectionId ? "Only the selected region will be changed." : "Drag across the part you want to change."}</p>
           </>}
         </aside>
         </div>

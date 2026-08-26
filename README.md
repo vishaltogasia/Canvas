@@ -45,7 +45,7 @@ Open `http://localhost:3000`. Use `npm run typecheck`, `npm test`, and `npm run 
 5. History, branching, before/after comparison, realtime job events, and export.
 6. Accessibility, error recovery, rate limits, observability, and Playwright acceptance coverage.
 
-Provider calls remain behind `packages/ai-provider`; the browser receives normalized internal types only. Set `IMAGE_PROVIDER=mock` for local development. Set `IMAGE_PROVIDER=flux-fill` when you want to use Black Forest Labs FLUX.1 Fill via Hugging Face Inference Providers and provide `HF_TOKEN` or `HUGGINGFACE_API_TOKEN`. The mock provider remains the no-token fallback for local development.
+Provider calls remain behind `packages/ai-provider`; the browser receives normalized internal types only. Set `IMAGE_PROVIDER=mock` for local development. Set `IMAGE_PROVIDER=flux-fill` when you want to use the Black Forest Labs FLUX.1-dev and FLUX.1-Fill-dev Hugging Face Spaces through `@gradio/client`, and provide `HF_TOKEN` or `HUGGINGFACE_API_TOKEN`. The mock provider remains the no-token and final provider-error fallback for local development.
 
 ## Google sign-in setup
 

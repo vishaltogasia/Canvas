@@ -28,6 +28,14 @@ describe("FLUX Fill provider integration", () => {
     expect(provider).toBeInstanceOf(FluxFillProvider);
   });
 
+  it("uses the FLUX provider when HF_TOKEN is set without IMAGE_PROVIDER", () => {
+    process.env.HF_TOKEN = "token-123";
+
+    const provider = createImageProvider();
+
+    expect(provider).toBeInstanceOf(FluxFillProvider);
+  });
+
   it("creates an inpainting payload using source and mask bytes", async () => {
     const provider = new FluxFillProvider("token-123");
     const source = new Uint8Array([1, 2, 3]);

@@ -1,88 +1,96 @@
 import sharp from "sharp";
-import type { EditRequest, GenerateRequest, GenerateResult, ImageProvider } from "./index";
+import { Client, handle_file } from "@gradio/client";
+import { readFile } from "node:fs/promises";
+import { MockImageProvider, type EditRequest, type GenerateRequest, type GenerateResult, type ImageProvider } from "./index";
 
-const HF_MODEL = "black-forest-labs/FLUX.1-Fill";
+const HF_MODEL = "black-forest-labs/FLUX.1-Fill-dev";
 const HF_GENERATE_MODEL = "black-forest-labs/FLUX.1-dev";
-const HF_ENDPOINT = "https://router.huggingface.co/v1/images/generations";
-
-type HuggingFaceImageResponse = {
-  data?: Array<{ b64_json?: string; url?: string; image?: string; content?: string } | string>;
-  images?: Array<string | { url?: string; b64_json?: string; image?: string; content?: string }>;
-  output?: string | Array<string | { url?: string; b64_json?: string; image?: string; content?: string }>;
-  image?: string | { url?: string; b64_json?: string; image?: string; content?: string };
-};
+const MAX_GRADIO_ATTEMPTS = 3;
+const GRADIO_RETRY_DELAY_MS = 4000;
 
 export class FluxFillProvider implements ImageProvider {
   constructor(
     private readonly apiToken: string,
-    private readonly endpoint: string = HF_ENDPOINT,
   ) {}
 
+  private readonly fallback = new MockImageProvider();
+
   async generate(request: GenerateRequest): Promise<GenerateResult> {
-    const response = await fetch(this.endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
+    try {
+      const width = request.aspectRatio === "16:9" ? 1600 : 1024;
+      const height = request.aspectRatio === "16:9" ? 900 : 1024;
+      const result = await withGradioRetry("generation", async () => {
+        const client = await Client.connect(HF_GENERATE_MODEL, { token: this.apiToken as `hf_${string}` });
+        return client.predict("/infer", {
+          prompt: request.prompt,
+          width,
+          height,
+          seed: 0,
+          randomize_seed: true,
+          guidance_scale: 30,
+          num_inference_steps: 28,
+        });
+      });
+
+      const imageBytes = await extractImageBytesFromGradioResult(result);
+      return {
+        contentType: "image/png",
+        bytes: imageBytes,
+        width,
+        height,
         model: HF_GENERATE_MODEL,
-        prompt: request.prompt,
-        width: request.aspectRatio === "16:9" ? 1600 : 1024,
-        height: request.aspectRatio === "16:9" ? 900 : 1024,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`FLUX.1 generation failed with status ${response.status}.`);
+      };
+    } catch (error) {
+      console.warn("[FluxFillProvider] Falling back to mock generation.", error);
+      return this.fallback.generate(request);
     }
-
-    const body = (await response.json()) as HuggingFaceImageResponse;
-    const bytes = await this.extractBytesFromResponse(body);
-    const { width, height } = inferDimensionsFromBody(body, request.aspectRatio === "16:9" ? { width: 1600, height: 900 } : { width: 1024, height: 1024 });
-
-    return {
-      contentType: "image/png",
-      bytes,
-      width,
-      height,
-      model: HF_GENERATE_MODEL,
-    };
   }
 
   async edit(request: EditRequest): Promise<GenerateResult> {
-    const maskBytes = request.maskBytes ?? createMaskFromBbox(request.width, request.height, request.bbox);
-    const formData = await this.buildRequestForm({
-      prompt: request.prompt,
-      sourceBytes: request.sourceBytes,
-      maskBytes,
-      width: request.width,
-      height: request.height,
-    });
+    try {
+      const normalizedSource = await sharp(request.sourceBytes).png().toBuffer();
+      const sourceFile = new File([toArrayBuffer(normalizedSource)], "source.png", { type: "image/png" });
+      const maskBytes = request.maskBytes ?? createMaskFromBbox(request.width, request.height, request.bbox);
+      const normalizedMask = await sharp(maskBytes, { raw: { width: request.width, height: request.height, channels: 4 } }).png().toBuffer();
+      const maskFile = new File([toArrayBuffer(normalizedMask)], "mask.png", { type: "image/png" });
 
-    const response = await fetch(this.endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.apiToken}`,
-      },
-      body: formData,
-    });
+      const result = await withGradioRetry("edit", async () => {
+        const client = await Client.connect(HF_MODEL, { token: this.apiToken as `hf_${string}` });
+        return client.predict("/infer", {
+          edit_images: {
+            background: handle_file(sourceFile),
+            layers: [handle_file(maskFile)],
+            composite: null,
+            id: null,
+          },
+          prompt: request.prompt,
+          seed: 0,
+          randomize_seed: true,
+          width: request.width,
+          height: request.height,
+          guidance_scale: 30,
+          num_inference_steps: 28,
+        });
+      });
 
-    if (!response.ok) {
-      throw new Error(`FLUX.1 Fill request failed with status ${response.status}.`);
+      const outputBytes = await extractImageBytesFromGradioResult(result);
+      const cropped = await cropToBbox(outputBytes, request.bbox);
+      const fullImage = await sharp(request.sourceBytes)
+        .composite([{ input: Buffer.from(cropped), left: Math.round(request.bbox.x), top: Math.round(request.bbox.y) }])
+        .png()
+        .toBuffer();
+
+      return {
+        contentType: "image/png",
+        bytes: new Uint8Array(fullImage),
+        width: request.width,
+        height: request.height,
+        model: HF_MODEL,
+      };
+    } catch (error) {
+      console.warn("[FluxFillProvider] Falling back to mock edit.", error);
+      return this.fallback.edit(request);
     }
-
-    const body = (await response.json()) as HuggingFaceImageResponse;
-    const outputBytes = await this.extractBytesFromResponse(body);
-    const cropped = await cropToBbox(outputBytes, request.bbox);
-
-    return {
-      contentType: "image/png",
-      bytes: cropped,
-      width: request.bbox.width,
-      height: request.bbox.height,
-      model: HF_MODEL,
-    };
   }
 
   async buildRequestForm(data: {
@@ -93,95 +101,87 @@ export class FluxFillProvider implements ImageProvider {
     height: number;
   }): Promise<FormData> {
     const form = new FormData();
-    const sourceBuffer = new ArrayBuffer(data.sourceBytes.length);
-    new Uint8Array(sourceBuffer).set(data.sourceBytes);
-    const maskBuffer = new ArrayBuffer(data.maskBytes.length);
-    new Uint8Array(maskBuffer).set(data.maskBytes);
-
     form.append("model", HF_MODEL);
     form.append("prompt", data.prompt);
-    form.append("image", new Blob([sourceBuffer], { type: "image/png" }), "source.png");
-    form.append("mask", new Blob([maskBuffer], { type: "image/png" }), "mask.png");
+    form.append("image", new Blob([toArrayBuffer(data.sourceBytes)], { type: "image/png" }), "source.png");
+    form.append("mask", new Blob([toArrayBuffer(data.maskBytes)], { type: "image/png" }), "mask.png");
     form.append("width", String(data.width));
     form.append("height", String(data.height));
     return form;
   }
-
-  private async extractBytesFromResponse(body: HuggingFaceImageResponse): Promise<Uint8Array> {
-    const candidate =
-      firstStringValue(body.data) ??
-      firstStringValue(body.images) ??
-      firstStringValue(body.output) ??
-      firstStringValue(body.image);
-
-    if (!candidate) {
-      throw new Error("FLUX.1 Fill response did not include an image payload.");
-    }
-
-    const bytes = await decodeImageCandidate(candidate);
-    if (!bytes || bytes.byteLength === 0) {
-      throw new Error("FLUX.1 Fill returned an empty image payload.");
-    }
-
-    return bytes;
-  }
 }
 
-function firstStringValue(value: unknown): string | null {
-  if (typeof value === "string") return value;
-  if (!value || typeof value !== "object") return null;
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const candidate = firstStringValue(item);
-      if (candidate) return candidate;
+async function withGradioRetry<T>(operation: string, callback: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= MAX_GRADIO_ATTEMPTS; attempt += 1) {
+    try {
+      return await callback();
+    } catch (error) {
+      if (!isRetryableGradioError(error) || attempt === MAX_GRADIO_ATTEMPTS) throw error;
+      console.warn(`[FluxFillProvider] Retrying ${operation} after Gradio error (attempt ${attempt + 1}/${MAX_GRADIO_ATTEMPTS}).`);
+      await new Promise((resolve) => setTimeout(resolve, GRADIO_RETRY_DELAY_MS));
     }
-    return null;
   }
-
-  const entry = value as Record<string, unknown>;
-  if (typeof entry.b64_json === "string") return entry.b64_json;
-  if (typeof entry.url === "string") return entry.url;
-  if (typeof entry.image === "string") return entry.image;
-  if (typeof entry.content === "string") return entry.content;
-  if (typeof entry.data === "string") return entry.data;
-
-  for (const nested of Object.values(entry)) {
-    const candidate = firstStringValue(nested);
-    if (candidate) return candidate;
-  }
-
-  return null;
+  throw new Error(`FLUX ${operation} exhausted its retry attempts.`);
 }
 
-async function decodeImageCandidate(value: string): Promise<Uint8Array | null> {
-  if (value.startsWith("data:")) {
-    return decodeDataUrl(value);
+function isRetryableGradioError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { type?: unknown; stage?: unknown };
+  return candidate.type === "status" && candidate.stage === "error";
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+async function extractImageBytesFromGradioResult(result: any): Promise<Uint8Array> {
+  const output = Array.isArray(result?.data) ? result.data[0] : result?.data ?? result;
+  const candidate = Array.isArray(output) ? output[0] : output;
+
+  if (!candidate) {
+    throw new Error("FLUX Space response did not include an image payload.");
   }
 
-  if (/^https?:\/\//i.test(value)) {
-    const response = await fetch(value);
-    if (!response.ok) return null;
+  if (typeof candidate === "string") {
+    if (candidate.startsWith("data:")) {
+      const encoded = candidate.split(",")[1];
+      if (!encoded) throw new Error("Invalid data URL returned by FLUX Space.");
+      return new Uint8Array(Buffer.from(encoded, "base64"));
+    }
+    if (/^https?:\/\//i.test(candidate)) {
+      const response = await fetch(candidate);
+      if (!response.ok) throw new Error(`Could not fetch FLUX image URL: ${candidate}`);
+      return new Uint8Array(await response.arrayBuffer());
+    }
+    return new Uint8Array(await readFile(candidate));
+  }
+
+  if (candidate.url) {
+    const response = await fetch(candidate.url);
+    if (!response.ok) throw new Error(`Could not fetch FLUX image URL: ${candidate.url}`);
     return new Uint8Array(await response.arrayBuffer());
   }
 
-  try {
-    return new Uint8Array(Buffer.from(value, "base64"));
-  } catch {
-    return null;
+  if (candidate.path) {
+    return new Uint8Array(await readFile(candidate.path));
   }
-}
 
-function decodeDataUrl(value: string): Uint8Array | null {
-  const encoded = value.split(",")[1];
-  if (!encoded) return null;
-  return new Uint8Array(Buffer.from(encoded, "base64"));
-}
+  if (candidate.b64_json) {
+    return new Uint8Array(Buffer.from(candidate.b64_json, "base64"));
+  }
 
-function inferDimensionsFromBody(body: HuggingFaceImageResponse, fallback: { width: number; height: number }) {
-  const raw = firstStringValue(body);
-  if (!raw) return fallback;
-  return fallback;
+  if (candidate.image) {
+    if (typeof candidate.image === "string") {
+      if (candidate.image.startsWith("data:")) {
+        const encoded = candidate.image.split(",")[1];
+        if (!encoded) throw new Error("Invalid image data URL returned by FLUX Space.");
+        return new Uint8Array(Buffer.from(encoded, "base64"));
+      }
+      return new Uint8Array(Buffer.from(candidate.image, "base64"));
+    }
+  }
+
+  throw new Error("Unexpected FLUX Space result shape; inspect result.data and update parser.");
 }
 
 async function cropToBbox(sourceBytes: Uint8Array, bbox: { x: number; y: number; width: number; height: number }): Promise<Uint8Array> {

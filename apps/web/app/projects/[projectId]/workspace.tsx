@@ -181,6 +181,9 @@ export default function Workspace({ projectId }: { projectId: string }) {
           <div className="bottom-prompt-row"><textarea placeholder={selectionId ? "Describe what should change..." : "Select a region to start an edit..."} aria-label="Edit prompt" value={editPrompt} onChange={(event) => setEditPrompt(event.target.value)} onKeyDown={(event) => handlePromptKeyDown(event, editImage)} disabled={status === "processing" || !selectionId} /><button className="button" type="button" onClick={editImage} disabled={status === "processing" || !selectionId || editPrompt.trim().length < 3}>{status === "processing" ? "Applying..." : "Apply edit"}<span aria-hidden="true">→</span></button></div>
           {error && <p className="form-error" role="alert">{error}</p>}
           <p className="panel-note">{selectionId ? "Only the selected region will be changed." : "Drag across the part you want to change."}</p>
+          <div className="panel-divider" />
+          <p className="eyebrow">History</p>
+          {history.length ? <div className="history-list">{history.map((version) => <button className={`history-item ${version.id === versionId ? "active" : ""}`} type="button" key={version.id} onClick={() => chooseVersion(version)}><img src={version.imageUrl} alt="" /><span><strong>{version.prompt ?? "Uploaded image"}</strong><small>{new Date(version.createdAt).toLocaleString()}</small></span></button>)}</div> : <p className="muted-copy">Your immutable versions will appear here.</p>}
           </>}
         </aside>
         </div>

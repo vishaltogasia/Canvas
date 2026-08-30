@@ -10,18 +10,29 @@ export async function processGenerationJob(jobId: string) {
     const job = await prisma.editJob.findUnique({ where: { id: jobId } });
     if (!job) return;
     await prisma.editJob.update({ where: { id: jobId }, data: { status: "PROCESSING", startedAt: new Date() } });
-    const result = job.selectionId && job.sourceVersionId
-      ? await processEdit({ prompt: job.prompt, sourceVersionId: job.sourceVersionId, selectionId: job.selectionId })
+    const isEditJob = !!(job.selectionId && job.sourceVersionId);
+    const result = isEditJob
+      ? await processEdit({ prompt: job.prompt, sourceVersionId: job.sourceVersionId!, selectionId: job.selectionId })
       : await provider.generate({ prompt: job.prompt, aspectRatio: job.aspectRatio });
     versionId = crypto.randomUUID();
     await saveImage(versionId, result.bytes);
+    // Derive a human-readable provider label from the model name
+    let providerLabel: string;
+    if (result.model.startsWith("mock-")) providerLabel = "mock";
+    else if (result.model === "pollinations-flux") providerLabel = "pollinations";
+    else if (result.model === "p-image-edit") providerLabel = "pollinations-edit";
+    else providerLabel = "flux-fill";
     await prisma.$transaction([
-      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: job.sourceVersionId ? job.prompt : null, provider: result.model.startsWith("mock-") ? "mock" : result.model === "pollinations-flux" ? "pollinations" : "flux-fill", providerModel: result.model } }),
+      prisma.imageVersion.create({ data: { id: versionId, projectId: job.projectId!, parentVersionId: job.sourceVersionId, rootVersionId: job.sourceVersionId ?? versionId, imageUrl: `/api/images/${versionId}`, thumbnailUrl: `/api/images/${versionId}`, previewUrl: `/api/images/${versionId}`, width: result.width, height: result.height, prompt: job.prompt, editPrompt: isEditJob ? job.prompt : null, provider: providerLabel, providerModel: result.model } }),
       prisma.editJob.update({ where: { id: jobId }, data: { status: "SUCCEEDED", versionId, completedAt: new Date() } }),
     ]);
   } catch {
     if (versionId) await deleteImage(versionId);
-    await prisma.editJob.update({ where: { id: jobId }, data: { status: "FAILED", errorCode: "PROVIDER_ERROR", errorMessage: "Image generation failed.", completedAt: new Date() } }).catch(() => undefined);
+    const job = await prisma.editJob.findUnique({ where: { id: jobId }, select: { selectionId: true, sourceVersionId: true } }).catch(() => null);
+    const errorMessage = job?.selectionId && job?.sourceVersionId
+      ? "Inpainting failed. The selected region could not be edited."
+      : "Image generation failed.";
+    await prisma.editJob.update({ where: { id: jobId }, data: { status: "FAILED", errorCode: "PROVIDER_ERROR", errorMessage, completedAt: new Date() } }).catch(() => undefined);
   }
 }
 

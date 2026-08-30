@@ -12,12 +12,12 @@ export interface GenerateResult {
 }
 
 /**
- * FLUX.1 Fill inpainting contract.
+ * Inpainting edit contract.
  *
  * - sourceBytes: the source image to edit
- * - maskBytes: the inpainting mask (white = keep or fill area depending on model, black = untouched)
+ * - maskBytes: the inpainting mask (white = edit area, black = keep area)
  * - prompt: text instruction for the edit
- * - bbox: optional crop box for the edited region returned by the provider
+ * - bbox: crop/bounding box for the edited region
  */
 export interface EditRequest {
   prompt: string;
@@ -52,5 +52,6 @@ export class MockImageProvider implements ImageProvider {
 }
 
 export { createImageProvider } from "./config";
+export { ColabInpaintProvider } from "./colab-inpaint";
 export type { FluxFillProvider } from "./flux-fill";
 export { PollinationsProvider } from "./pollinations";

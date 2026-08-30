@@ -1,105 +1,109 @@
 import { MockImageProvider, type ImageProvider } from "./index";
 import { FluxFillProvider } from "./flux-fill";
+import { ColabInpaintProvider } from "./colab-inpaint";
 import { composeEditPrompt, PollinationsProvider } from "./pollinations";
 
 export function createImageProvider(): ImageProvider {
-  const token = process.env.HF_TOKEN ?? process.env.HUGGINGFACE_API_TOKEN;
   const providerName = process.env.IMAGE_PROVIDER?.toLowerCase();
 
   if (providerName === "mock") {
     return new MockImageProvider();
   }
 
+  const token = process.env.HF_TOKEN ?? process.env.HUGGINGFACE_API_TOKEN;
+  const colabUrl = process.env.COLAB_BACKEND_URL;
+
   const flux = token ? new FluxFillProvider(token, false) : null;
   const pollinations = new PollinationsProvider();
-  if (providerName === "flux-fill") return flux ?? new MockImageProvider();
-  if (providerName === "pollinations") return new FallbackImageProvider(null, pollinations);
-  // Default: FLUX first (generation + inpainting), Pollinations context-aware fallback, mock last
-  return new FallbackImageProvider(flux, pollinations);
+  const colab = colabUrl ? new ColabInpaintProvider({ backendUrl: colabUrl }) : null;
+
+  if (providerName === "flux-fill") {
+    return flux ?? new MockImageProvider();
+  }
+
+  if (providerName === "colab") {
+    return colab ? new TwoTierHybridProvider(pollinations, colab, flux) : new MockImageProvider();
+  }
+
+  // Default: Two-Tier Hybrid Architecture
+  // Tier 1: Base Image Generation via FLUX / Pollinations
+  // Tier 2: Inpainting via Google Colab T4 GPU (SD Inpainting on ngrok)
+  return new TwoTierHybridProvider(pollinations, colab, flux);
 }
 
-class FallbackImageProvider implements ImageProvider {
+export class TwoTierHybridProvider implements ImageProvider {
   private readonly mock = new MockImageProvider();
 
   constructor(
-    private readonly flux: FluxFillProvider | null,
     private readonly pollinations: PollinationsProvider,
+    private readonly colab: ColabInpaintProvider | null,
+    private readonly flux: FluxFillProvider | null = null,
   ) {}
 
   // ---------------------------------------------------------------------------
-  // Image generation: FLUX first → Pollinations → mock
+  // Tier 1: Text-to-Image Base Generation (FLUX / Pollinations.ai)
   // ---------------------------------------------------------------------------
-
   async generate(request: Parameters<ImageProvider["generate"]>[0]): ReturnType<ImageProvider["generate"]> {
+    // 1st Priority (if HF_TOKEN is configured): Direct Black Forest Labs FLUX.1-dev
     if (this.flux) {
       try {
-        console.info("[ProviderFactory] Serving generation with FLUX (first priority).");
+        console.info("[HybridProvider] Tier 1: Serving generation with direct FLUX.1 (high text accuracy).");
         return await this.flux.generate(request);
       } catch (error) {
-        console.warn("[ProviderFactory] FLUX generation failed; trying Pollinations.", error);
+        console.warn("[HybridProvider] Direct FLUX generation failed; falling back to Pollinations.", error);
       }
     }
+
+    // 2nd Priority: Pollinations.ai FLUX
     try {
-      console.info("[ProviderFactory] Serving generation with Pollinations (fallback).");
+      console.info("[HybridProvider] Tier 1: Serving generation with Pollinations.");
       return await this.pollinations.generate(request);
     } catch (error) {
-      console.warn("[ProviderFactory] Pollinations generation failed; using mock.", error);
+      console.warn("[HybridProvider] Pollinations generation failed; falling back to mock.", error);
     }
-    console.info("[ProviderFactory] Serving generation with mock (last resort).");
+
+    console.info("[HybridProvider] Serving generation with mock.");
     return this.mock.generate(request);
   }
 
   // ---------------------------------------------------------------------------
-  // Image editing (inpainting):
-  //   1st  FLUX.1-Fill-dev – proper mask-based inpainting (best quality)
-  //   2nd  Pollinations generate with a COMPOSED prompt that merges the original
-  //        image's scene context with the edit instruction, so the output stays
-  //        visually coherent with the source image even though it's a full
-  //        regeneration. This is the "image context preserved" fallback.
-  //   3rd  mock – SVG placeholder for local dev / CI
-  //
-  // NOTE: p-image-edit (Pollinations inpainting endpoint) is NOT used in the
-  // fallback chain because it ignores the source image and mask and generates
-  // a completely unrelated image. composeEditPrompt() gives far better results.
+  // Tier 2: Inpainting / Selected-Area Editing (Google Colab SD Inpainting Backend)
   // ---------------------------------------------------------------------------
-
   async edit(request: Parameters<ImageProvider["edit"]>[0]): ReturnType<ImageProvider["edit"]> {
-    // --- 1st choice: FLUX Fill inpainting (true localized edit) ---
-    if (this.flux) {
+    // 1st Priority: Colab Inpainting Backend (SD Inpainting on GPU)
+    if (this.colab && this.colab.isConfigured()) {
       try {
-        console.info("[ProviderFactory] Serving edit with FLUX Fill inpainting (first priority).");
-        return await this.flux.edit(request);
+        console.info(`[HybridProvider] Tier 2: Serving inpainting with Colab backend (${this.colab.getBackendUrl()}).`);
+        return await this.colab.edit(request);
       } catch (error) {
-        console.warn(
-          "[ProviderFactory] FLUX Fill inpainting failed (ZeroGPU quota or error); " +
-          "falling back to Pollinations context-aware generation.",
-          error,
-        );
+        console.warn("[HybridProvider] Colab inpainting failed; falling back to alternative provider.", error);
       }
     }
 
-    // --- 2nd choice: Pollinations text-to-image with scene-aware composed prompt ---
-    // composeEditPrompt() intelligently merges:
-    //   originalPrompt = the scene the user started with (e.g. "a house near a lake with a boat")
-    //   editPrompt     = the change they want           (e.g. "a dolphin leaping from the water")
-    // → composed result                                  "a dolphin leaping from the water near a lake"
-    // This keeps the scene context (lake, mountains, trees…) intact in the generated output.
+    // 2nd Priority (if HF Token is present): FLUX Fill
+    if (this.flux) {
+      try {
+        console.info("[HybridProvider] Serving edit with FLUX Fill inpainting fallback.");
+        return await this.flux.edit(request);
+      } catch (error) {
+        console.warn("[HybridProvider] FLUX Fill fallback failed.", error);
+      }
+    }
+
+    // 3rd Priority: Pollinations context-aware generation fallback
     try {
       const composedPrompt = composeEditPrompt(request.originalPrompt, request.prompt);
-      console.info(
-        `[ProviderFactory] Serving edit with Pollinations context-aware generation. ` +
-        `Composed prompt: "${composedPrompt}"`,
-      );
+      console.info(`[HybridProvider] Serving edit with Pollinations context-aware fallback: "${composedPrompt}"`);
       return await this.pollinations.generate({
         prompt: composedPrompt,
         aspectRatio: request.width / request.height >= 1.5 ? "16:9" : "1:1",
       });
     } catch (error) {
-      console.warn("[ProviderFactory] Pollinations context-aware generation also failed; using mock.", error);
+      console.warn("[HybridProvider] Pollinations fallback failed; using mock.", error);
     }
 
-    // --- 3rd choice: mock (SVG placeholder) ---
-    console.info("[ProviderFactory] All edit providers failed; using mock edit.");
+    // Last Resort: Mock SVG
+    console.info("[HybridProvider] All edit providers failed; using mock edit.");
     return this.mock.edit(request);
   }
 }

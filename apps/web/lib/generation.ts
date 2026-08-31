@@ -29,12 +29,7 @@ export async function processGenerationJob(jobId: string) {
     await saveImage(versionId, result.bytes);
 
     // Derive a human-readable provider label from the model name
-    let providerLabel: string;
-    if (result.model.startsWith("mock-")) providerLabel = "mock";
-    else if (result.model.startsWith("pollinations-")) providerLabel = "pollinations";
-    else if (result.model === "colab-sd-inpainting") providerLabel = "colab-sd";
-    else if (result.model === "p-image-edit") providerLabel = "pollinations-edit";
-    else providerLabel = "flux-fill";
+    const providerLabel = result.model.startsWith("mock-") ? "mock" : "infinall";
 
     await prisma.$transaction([
       prisma.imageVersion.create({

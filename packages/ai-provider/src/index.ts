@@ -52,6 +52,4 @@ export class MockImageProvider implements ImageProvider {
 }
 
 export { createImageProvider } from "./config";
-export { ColabInpaintProvider } from "./colab-inpaint";
-export type { FluxFillProvider } from "./flux-fill";
-export { PollinationsProvider } from "./pollinations";
+export { InfinallProvider } from "./infinall";

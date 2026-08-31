@@ -30,14 +30,6 @@ export default function Workspace({ projectId }: { projectId: string }) {
   const [hasMaskDrawn, setHasMaskDrawn] = useState<boolean>(false);
   const [selection, setSelection] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  // Colab Backend Settings State
-  const [colabUrl, setColabUrl] = useState<string>("");
-  const [colabStatus, setColabStatus] = useState<"unchecked" | "online" | "offline">("unchecked");
-  const [colabGpuInfo, setColabGpuInfo] = useState<string>("");
-  const [showSettings, setShowSettings] = useState<boolean>(false);
-  const [inferenceSteps, setInferenceSteps] = useState<number>(25);
-  const [guidanceScale, setGuidanceScale] = useState<number>(7.5);
-
   // DOM Refs
   const imageRef = useRef<HTMLImageElement>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,14 +40,8 @@ export default function Workspace({ projectId }: { projectId: string }) {
   const selectionStart = useRef<{ x: number; y: number } | null>(null);
   const selectionValue = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  // Load project versions and Colab URL from localStorage on mount
+  // Load project versions on mount
   useEffect(() => {
-    const savedUrl = localStorage.getItem("colab_backend_url") || "";
-    if (savedUrl) {
-      setColabUrl(savedUrl);
-      testColabConnection(savedUrl);
-    }
-
     fetch(`/api/projects/${projectId}`)
       .then(async (response) => {
         if (!response.ok) return;
@@ -101,42 +87,6 @@ export default function Workspace({ projectId }: { projectId: string }) {
       return () => clearTimeout(timer);
     }
   }, [imageUrl, setupMaskCanvas]);
-
-  // Colab connection test helper
-  async function testColabConnection(urlToTest?: string) {
-    const target = (urlToTest ?? colabUrl).trim().replace(/\/+$/, "");
-    if (!target) {
-      setColabStatus("unchecked");
-      setColabGpuInfo("");
-      return;
-    }
-
-    try {
-      const res = await fetch(`${target}/`, {
-        method: "GET",
-        headers: { "ngrok-skip-browser-warning": "true" },
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setColabStatus("online");
-        setColabGpuInfo(data.gpu ? `${data.gpu}` : "Online (T4 GPU)");
-      } else {
-        setColabStatus("offline");
-        setColabGpuInfo("HTTP error");
-      }
-    } catch {
-      setColabStatus("offline");
-      setColabGpuInfo("Unreachable");
-    }
-  }
-
-  function handleSaveSettings() {
-    const cleaned = colabUrl.trim().replace(/\/+$/, "");
-    setColabUrl(cleaned);
-    localStorage.setItem("colab_backend_url", cleaned);
-    testColabConnection(cleaned);
-    setShowSettings(false);
-  }
 
   // ---------------------------------------------------------------------------
   // Canvas Brush Masking Handlers
@@ -446,7 +396,7 @@ export default function Workspace({ projectId }: { projectId: string }) {
   }
 
   // ---------------------------------------------------------------------------
-  // Tier 2: Selected-Area Editing / Inpainting Bridge Module
+  // Selected-Area Editing / Inpainting Module (Powered by Infinall gpt-image-2)
   // ---------------------------------------------------------------------------
   async function editSelectedArea() {
     if (!imageUrl || editPrompt.trim().length < 3) return;
@@ -459,72 +409,8 @@ export default function Workspace({ projectId }: { projectId: string }) {
     setError("");
 
     try {
-      // Step a-c: Export base image & binary mask to Base64
-      const image_base64 = await exportBaseImageBase64();
       const mask_base64 = exportBinaryMaskBase64();
 
-      // Check if direct Colab Backend URL is configured
-      const activeColabUrl = colabUrl.trim().replace(/\/+$/, "");
-
-      if (activeColabUrl) {
-        // Direct Colab ngrok inpainting bridge POST
-        console.info(`[Bridge] Sending inpaint request directly to Colab: ${activeColabUrl}/inpaint`);
-        const colabResponse = await fetch(`${activeColabUrl}/inpaint`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "ngrok-skip-browser-warning": "true",
-          },
-          body: JSON.stringify({
-            prompt: editPrompt,
-            image_base64,
-            mask_base64,
-            num_inference_steps: inferenceSteps,
-            guidance_scale: guidanceScale,
-          }),
-        });
-
-        if (!colabResponse.ok) {
-          const errDetail = await colabResponse.text().catch(() => "");
-          throw new Error(`Colab backend returned HTTP ${colabResponse.status}: ${errDetail.slice(0, 200)}`);
-        }
-
-        const colabData = (await colabResponse.json()) as { status: string; image_base64: string };
-        if (!colabData.image_base64 || colabData.status !== "success") {
-          throw new Error("Colab server returned an invalid inpainting response.");
-        }
-
-        // Save result image to project storage to persist version history
-        const blob = await fetch(`data:image/png;base64,${colabData.image_base64}`).then((res) => res.blob());
-        const formData = new FormData();
-        formData.append("image", blob, "inpaint_result.png");
-        formData.append("width", String(imageRef.current?.naturalWidth || 1024));
-        formData.append("height", String(imageRef.current?.naturalHeight || 1024));
-
-        const uploadRes = await fetch(`/api/projects/${projectId}/upload`, {
-          method: "POST",
-          body: formData,
-        });
-
-        if (uploadRes.ok) {
-          const uploadData = (await uploadRes.json()) as { data?: { id: string; imageUrl: string } };
-          if (uploadData.data) {
-            setVersionId(uploadData.data.id);
-            setImageUrl(uploadData.data.imageUrl);
-          } else {
-            setImageUrl(`data:image/png;base64,${colabData.image_base64}`);
-          }
-        } else {
-          setImageUrl(`data:image/png;base64,${colabData.image_base64}`);
-        }
-
-        clearMask();
-        setStatus("succeeded");
-        refreshHistory();
-        return;
-      }
-
-      // Fallback: Use backend pipeline (/api/selections + /api/edit)
       const bbox = selection
         ? {
             x: Math.round(selection.left),
@@ -625,7 +511,7 @@ export default function Workspace({ projectId }: { projectId: string }) {
     if (!imageUrl) return;
     const link = document.createElement("a");
     link.href = imageUrl;
-    link.download = `hybrid-canvas-${versionId ?? "image"}.png`;
+    link.download = `canvas-${versionId ?? "image"}.png`;
     link.click();
   }
 
@@ -638,39 +524,40 @@ export default function Workspace({ projectId }: { projectId: string }) {
 
     const img = new Image();
     img.onload = async () => {
-      URL.revokeObjectURL(img.src);
-      const form = new FormData();
-      form.append("image", file);
-      form.append("width", String(img.naturalWidth));
-      form.append("height", String(img.naturalHeight));
-
       try {
+        const formData = new FormData();
+        formData.append("image", file);
+        formData.append("width", String(img.naturalWidth || 1024));
+        formData.append("height", String(img.naturalHeight || 1024));
+
         const response = await fetch(`/api/projects/${projectId}/upload`, {
           method: "POST",
-          body: form,
+          body: formData,
         });
-        const result = (await response.json()) as {
-          data?: { id: string; imageUrl: string };
-          error?: { message: string };
-        };
-        if (!response.ok || !result.data) {
-          setStatus("failed");
-          setError(result.error?.message ?? "Could not upload image.");
-          return;
+
+        if (!response.ok) {
+          throw new Error("Could not upload source image.");
         }
+
+        const result = (await response.json()) as { data?: { id: string; imageUrl: string } };
+        if (!result.data) {
+          throw new Error("Invalid upload response.");
+        }
+
         setVersionId(result.data.id);
         setImageUrl(result.data.imageUrl);
+        setPrompt("Uploaded source image");
         clearMask();
         setStatus("succeeded");
-        await refreshHistory();
-      } catch {
+        refreshHistory();
+      } catch (err) {
         setStatus("failed");
-        setError("Could not connect to the upload service.");
+        setError(err instanceof Error ? err.message : "Upload failed.");
       }
     };
     img.onerror = () => {
       setStatus("failed");
-      setError("Invalid image file.");
+      setError("Failed to parse the selected image file.");
     };
     img.src = URL.createObjectURL(file);
   }
@@ -684,35 +571,19 @@ export default function Workspace({ projectId }: { projectId: string }) {
 
   return (
     <main className="editor-shell">
-      {/* Top Header Bar */}
-      <header className="editor-topbar">
-        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          <Link className="brand" href="/projects">
-            <span className="brand-mark">C</span> Canvas
+      {/* Navigation & Header */}
+      <header className="editor-header">
+        <div className="topbar-left">
+          <Link href="/projects" className="back-link">
+            ← Projects
           </Link>
-          <span className="project-breadcrumb">/ Project {projectId.slice(0, 8)}</span>
+          <span className="brand-badge">Studio Canvas</span>
         </div>
 
         <div className="topbar-controls">
-          {/* Colab Ngrok Status Pill & Settings Trigger */}
-          <button
-            className="colab-status-pill"
-            type="button"
-            onClick={() => setShowSettings(true)}
-            title="Configure Colab SD Inpainting Backend"
-          >
-            <span
-              className={`dot ${colabStatus === "online" ? "online" : colabStatus === "offline" ? "offline" : ""}`}
-            />
-            <span>
-              {colabStatus === "online"
-                ? `Colab GPU: ${colabGpuInfo || "Connected"}`
-                : colabStatus === "offline"
-                ? "Colab: Disconnected"
-                : "Colab Backend: Configure"}
-            </span>
-            <small style={{ opacity: 0.6 }}>⚙️</small>
-          </button>
+          <span className="mask-status-badge active" style={{ fontSize: "12px" }}>
+            ✨ Infinall AI (gpt-image-2)
+          </span>
 
           {imageUrl && (
             <button className="text-button" type="button" onClick={downloadImage}>
@@ -829,11 +700,11 @@ export default function Workspace({ projectId }: { projectId: string }) {
                 {status === "processing" && (
                   <div className="generation-overlay" role="status">
                     <span className="loader" aria-hidden="true" />
-                    <strong>{hasMaskDrawn ? "Inpainting Selected Area..." : "Generating Base Image..."}</strong>
+                    <strong>{hasMaskDrawn ? "Inpainting Selected Area..." : "Generating Image..."}</strong>
                     <span>
                       {hasMaskDrawn
-                        ? "Running Stable Diffusion Inpainting on Colab T4 GPU."
-                        : "Pollinations.ai is generating your scene."}
+                        ? "Infinall AI (gpt-image-2) is editing the selected area."
+                        : "Infinall AI (gpt-image-2) is generating your scene."}
                     </span>
                   </div>
                 )}
@@ -843,14 +714,14 @@ export default function Workspace({ projectId }: { projectId: string }) {
                 {status === "processing" ? (
                   <>
                     <span className="loader" aria-hidden="true" />
-                    <strong>Generating Base Image...</strong>
-                    <span>Creating your image with Pollinations.ai (Flux).</span>
+                    <strong>Generating Image...</strong>
+                    <span>Creating your image with Infinall AI (gpt-image-2)...</span>
                   </>
                 ) : (
                   <>
                     <span className="empty-mark">+</span>
                     <strong>Start Your Canvas</strong>
-                    <span>Generate a new image with Pollinations or upload an existing image.</span>
+                    <span>Generate a new image with Infinall AI or upload an existing image.</span>
                     <div style={{ display: "flex", gap: "10px", marginTop: "12px" }}>
                       <button className="button" type="button" onClick={() => uploadRef.current?.click()}>
                         Upload Image
@@ -867,7 +738,7 @@ export default function Workspace({ projectId }: { projectId: string }) {
           <aside className={`prompt-panel ${imageUrl ? "bottom-prompt" : ""}`}>
             {!imageUrl ? (
               <>
-                <p className="eyebrow">Tier 1: Base Generation (Pollinations.ai)</p>
+                <p className="eyebrow">Image Generation (gpt-image-2)</p>
                 <h1>Describe an image</h1>
                 <textarea
                   placeholder="A cinematic photograph of a futuristic cyberpunk city with neon lights..."
@@ -883,7 +754,7 @@ export default function Workspace({ projectId }: { projectId: string }) {
                   onClick={generateImage}
                   disabled={status === "processing" || prompt.trim().length < 3}
                 >
-                  {status === "processing" ? "Generating..." : "Generate Base Image"} <span>→</span>
+                  {status === "processing" ? "Generating..." : "Generate Image"} <span>→</span>
                 </button>
                 {error && (
                   <p className="form-error" role="alert">
@@ -891,8 +762,7 @@ export default function Workspace({ projectId }: { projectId: string }) {
                   </p>
                 )}
                 <p className="panel-note">
-                  Generated images use Pollinations.ai FLUX (100% free, no quota limits). Once generated, paint a mask to
-                  edit any specific area with Colab GPU inpainting.
+                  Powered by Infinall AI gpt-image-2. Once generated, paint a mask to inpaint and edit any specific area.
                 </p>
               </>
             ) : (
@@ -993,76 +863,6 @@ export default function Workspace({ projectId }: { projectId: string }) {
           </aside>
         </div>
       </section>
-
-      {/* Colab Ngrok Server Configuration Modal */}
-      {showSettings && (
-        <div className="settings-modal-backdrop" onClick={() => setShowSettings(false)}>
-          <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Colab Inpainting Backend (Tier 2)</h2>
-            <p>
-              Connect to your Google Colab T4 GPU backend running <code>colab_server.py</code> over an ngrok tunnel for
-              fast Stable Diffusion inpainting.
-            </p>
-
-            <div className="settings-field">
-              <label htmlFor="colab-url-input">Ngrok Public URL (COLAB_BACKEND_URL)</label>
-              <input
-                id="colab-url-input"
-                type="url"
-                placeholder="https://xxxx-xx-xx-xx.ngrok-free.app"
-                value={colabUrl}
-                onChange={(e) => setColabUrl(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-              <div className="settings-field">
-                <label>Inference Steps ({inferenceSteps})</label>
-                <input
-                  type="range"
-                  min="15"
-                  max="50"
-                  value={inferenceSteps}
-                  onChange={(e) => setInferenceSteps(Number(e.target.value))}
-                />
-              </div>
-              <div className="settings-field">
-                <label>Guidance Scale ({guidanceScale})</label>
-                <input
-                  type="range"
-                  min="3.0"
-                  max="15.0"
-                  step="0.5"
-                  value={guidanceScale}
-                  onChange={(e) => setGuidanceScale(Number(e.target.value))}
-                />
-              </div>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "8px" }}>
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => testColabConnection(colabUrl)}
-              >
-                🔄 Test Connection
-              </button>
-              <span className={`mask-status-badge ${colabStatus === "online" ? "ready" : ""}`}>
-                {colabStatus === "online" ? `🟢 ${colabGpuInfo || "Online"}` : colabStatus === "offline" ? "🔴 Offline" : "⚪ Not tested"}
-              </span>
-            </div>
-
-            <div className="settings-actions">
-              <button className="text-button" type="button" onClick={() => setShowSettings(false)}>
-                Cancel
-              </button>
-              <button className="button" style={{ marginTop: 0 }} type="button" onClick={handleSaveSettings}>
-                Save Settings
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </main>
   );
 }

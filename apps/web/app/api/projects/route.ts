@@ -11,9 +11,24 @@ export async function GET() {
   const projects = await prisma.project.findMany({
     where: { userId },
     orderBy: { updatedAt: "desc" },
-    select: { id: true, name: true, createdAt: true },
+    select: {
+      id: true,
+      name: true,
+      createdAt: true,
+      versions: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { id: true, imageUrl: true },
+      },
+    },
   });
-  return NextResponse.json({ data: projects });
+  const projectsWithPreview = projects.map((p) => ({
+    id: p.id,
+    name: p.name,
+    createdAt: p.createdAt,
+    latestImageVersionId: p.versions[0]?.id ?? null,
+  }));
+  return NextResponse.json({ data: projectsWithPreview });
 }
 
 export async function POST(request: Request) {

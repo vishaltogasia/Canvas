@@ -1,5 +1,7 @@
+
 {
   "name": "@image-editor/web",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -13,6 +15,8 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@types/react": "19.2.18"
+    "@types/node": "^22.10.2",
+    "@types/react": "19.2.18",
+    "typescript": "^5.8.2"
   }
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { getSessionUserId, isSameOrigin } from "../../../../lib/auth";
 import { deleteImage } from "../../../../lib/image-storage";
 import { prisma } from "../../../../lib/prisma";
@@ -26,7 +27,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   if (!isSameOrigin(_request)) return NextResponse.json({ error: { code: "FORBIDDEN", message: "Request origin is not allowed." } }, { status: 403 });
   const project = await prisma.project.findFirst({ where: { id: projectId, userId }, select: { id: true, versions: { orderBy: { createdAt: "desc" }, select: { id: true, parentVersionId: true } } } });
   if (!project) return NextResponse.json({ error: { code: "NOT_FOUND", message: "Project not found." } }, { status: 404 });
-  await prisma.$transaction(async (transaction) => {
+  await prisma.$transaction(async (transaction: Prisma.TransactionClient) => {
     await transaction.editJob.deleteMany({ where: { projectId } });
     await transaction.selection.deleteMany({ where: { version: { projectId } } });
     await transaction.usageEvent.deleteMany({ where: { projectId } });
